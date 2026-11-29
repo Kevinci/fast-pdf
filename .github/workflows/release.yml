@@ -64,6 +64,13 @@ jobs:
           # Deliberately no `cache: npm`: a release build should not start from
           # a cache that an earlier, unrelated run populated.
 
+      # Trusted publishing (OIDC) needs npm >= 11.5.1; Node 22 ships npm 10,
+      # which would fail with ENEEDAUTH instead of using the OIDC token.
+      - name: Upgrade npm for trusted publishing
+        run: |
+          npm install -g npm@11
+          npm --version
+
       # A tag that disagrees with package.json would publish one version under
       # the name of another. Fail before anything else happens.
       - name: Verify the tag matches package.json
