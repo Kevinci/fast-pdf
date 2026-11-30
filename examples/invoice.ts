@@ -99,7 +99,7 @@ pdf.text(
 // Footer
 const footerY = page.height - 40;
 pdf.line(50, footerY - 12, page.width - 50, footerY - 12, { color: "#e2e8f0", width: 0.5 });
-pdf.text("Example Software GmbH · IBAN DE12 3456 7890 1234 5678 90 · USt-IdNr. DE123456789", {
+pdf.text("Example Software GmbH · IBAN DE12 3456 7890 1234 5678 90 · USt-IdNr. DE123456788", {
   y: footerY,
   size: 8,
   color: "#94a3b8",

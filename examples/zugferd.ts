@@ -56,7 +56,7 @@ const invoice = {
     street: "Musterstraße 12",
     zip: "50667",
     city: "Köln",
-    vat: "DE123456789",
+    vat: "DE123456788",
   },
   buyer: { name: "Beispiel AG", street: "Hauptstraße 1", zip: "10115", city: "Berlin" },
   lines: [
