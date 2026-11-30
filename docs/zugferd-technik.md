@@ -238,9 +238,23 @@ docker run --rm -v "$PWD:/data:ro" verapdf/cli:latest --flavour 3b /data/rechnun
 java -jar Mustang-CLI-2.26.0.jar --action validate --source rechnung.pdf
 ```
 
+Eine dritte, amtliche Prüfung gibt es nur für das XML: den
+[eInvoice Validator der EU-Kommission](https://www.itb.ec.europa.eu/invoice/upload).
+Er prüft gegen die Norm EN 16931 und nimmt kein PDF. Zieh das XML vorher
+heraus und wähle dort „CII Invoice XML“ (nicht UBL):
+
+```sh
+qpdf --show-attachment=factur-x.xml rechnung.pdf > factur-x.xml
+```
+
 Die Beispielrechnung, erzeugt mit dem veröffentlichten `fast-pdf@1.2.0`,
-besteht veraPDF 1.30.4 (PDF/A-3b, 146 Regeln) und Mustang 2.26.0 (Schema,
-Schematron, Einbettung).
+besteht alle drei (Stand 30.11.2026):
+
+| Prüfer                            | Geprüft                            | Ergebnis              |
+| --------------------------------- | ---------------------------------- | --------------------- |
+| veraPDF 1.30.4                    | das PDF als PDF/A-3b (146 Regeln)  | bestanden             |
+| Mustang 2.26.0                    | Schema, Schematron, Einbettung     | bestanden             |
+| EU-Kommission, eInvoice Validator | das XML als CII, Regelstand 1.3.17 | 0 Fehler, 0 Warnungen |
 
 Nimm mindestens Mustang in deine eigene Pipeline auf. Das PDF von fast-pdf ist
 nur so gültig wie das XML, das du hineingibst.
