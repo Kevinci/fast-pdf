@@ -88,6 +88,14 @@ What the library guarantees:
   `file:` URI schemes are rejected (`UNSAFE_LINK` error), including variants
   disguised with control characters. `http(s):`, `mailto:` and custom app
   schemes are allowed.
+- **Markdown is parsed in linear time.** `markdown()` reads every line once,
+  whatever it holds: no expression in the parser can be made to retry a match
+  over and over (fixed in 1.2.1 — up to 1.2.0 a single line of a few thousand
+  blanks could keep the call busy for seconds to minutes), and nesting stops
+  at 100 levels instead of exhausting the call stack. The time and memory a
+  document takes still grow with its size, so **apply a length limit to
+  Markdown you did not write** before you pass it on, as you would to any
+  upload.
 - **Image parsing is bounded.** PNG and JPEG headers are bounds-checked and
   reject truncated or dimension-less files with typed errors. The PNG alpha
   decode path (the only path that decompresses data) caps decompressed size

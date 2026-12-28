@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { PDFDocument } from "../src/document/document";
-import { parseInline, parseMarkdown, type MdBlock } from "../src/markdown/parse";
+import { parseInline, parseMarkdown, type MdBlock, type MdRun } from "../src/markdown/parse";
 
 import { makePng } from "./helpers";
 
@@ -171,5 +171,128 @@ describe("PDFDocument.markdown", () => {
     // No image XObject, but the document still renders.
     expect(bytes).toContain("%PDF-1.");
     expect(bytes).not.toContain("/Subtype /Image");
+  });
+});
+
+describe("parseMarkdown on hostile input", () => {
+  // Markdown is often someone else's text. Each of these lines once cost
+  // seconds, because an expression or a search started over for every
+  // character: cubic for the first group (4 s at 2,000 blanks), quadratic for
+  // the second (0.5 to 1.4 s at 20,000 characters). Read once, each takes a
+  // few milliseconds at most; the budget only has to tell the two apart.
+  const BUDGET_MS = 250;
+  const cubic = 2000;
+  const quadratic = 20_000;
+  const hostile: [string, string][] = [
+    ["heading, tabs before the last word", "# a" + "\t".repeat(cubic) + "b"],
+    ["heading, spaces before the last word", "# a" + " ".repeat(cubic) + "b"],
+    ["heading, a closing run that does not close", "# a " + "#".repeat(quadratic) + "b"],
+    ["fence, blanks before a backtick", "```" + " ".repeat(quadratic) + "`"],
+    ["tilde fence, backtick in the info", "~".repeat(quadratic) + "`"],
+    ["list item holding a line separator", "-" + " ".repeat(quadratic) + "x\u2028y"],
+    ["table delimiter, leading blanks", "a|b\n" + " ".repeat(quadratic) + "x"],
+    ["table delimiter, blanks after the dash", "a|b\n-" + " ".repeat(quadratic) + "x"],
+    ["underscores that never close", "_a".repeat(quadratic / 2)],
+    ["brackets that never close", "[".repeat(quadratic)],
+    ["images that never open", "![".repeat(quadratic / 2)],
+    ["labels without a destination", "[".repeat(quadratic / 2) + "x" + "](".repeat(quadratic / 2)],
+    ["list nested in every item", "- ".repeat(quadratic / 2) + "x"],
+    ["quote nested in every quote", ">".repeat(quadratic) + "x"],
+    ["link nested in every label", "[".repeat(quadratic / 5) + "a" + "](b)".repeat(quadratic / 5)],
+  ];
+  it.each(hostile)("reads the line once: %s", (_name, source) => {
+    const start = performance.now();
+    parseMarkdown(source);
+    expect(performance.now() - start).toBeLessThan(BUDGET_MS);
+  });
+
+  it("renders such a document", async () => {
+    const doc = new PDFDocument();
+    for (const [, source] of hostile) doc.markdown(source);
+    expect((await doc.render()).length).toBeGreaterThan(0);
+  });
+
+  it("keeps the heading grammar", () => {
+    const heading = (source: string): [number, string] | null => {
+      const b = parseMarkdown(source)[0]!;
+      return b.type === "heading" ? [b.level, b.inline.map((r) => r.text).join("")] : null;
+    };
+    expect(heading("# Title")).toEqual([1, "Title"]);
+    expect(heading("   ###   Title   ")).toEqual([3, "Title"]);
+    expect(heading("## Title ##")).toEqual([2, "Title"]);
+    expect(heading("## Title ##   ")).toEqual([2, "Title"]);
+    expect(heading("# a # #")).toEqual([1, "a #"]);
+    expect(heading("# C#")).toEqual([1, "C"]);
+    expect(heading("#\tTabbed")).toEqual([1, "Tabbed"]);
+    expect(heading("#")).toEqual([1, ""]);
+    expect(heading("###### ")).toEqual([6, ""]);
+    expect(heading("# ###")).toEqual([1, ""]);
+    expect(heading("#######")).toEqual([6, ""]);
+    expect(heading("#hashtag")).toBeNull();
+    expect(heading("####### seven")).toBeNull();
+    expect(heading("    # indented")).toBeNull();
+    expect(heading("# one\u2028two")).toBeNull();
+  });
+
+  it("keeps thematic breaks, fences, list items and table delimiters", () => {
+    const types = (source: string): string[] => parseMarkdown(source).map((b) => b.type);
+    expect(types("---")).toEqual(["hr"]);
+    expect(types("   * * *  ")).toEqual(["hr"]);
+    expect(types("_ _ _ _")).toEqual(["hr"]);
+    expect(types("    ---")).toEqual(["paragraph"]);
+    expect(types("--")).toEqual(["paragraph"]);
+    expect(types("-\t-\t-")).toEqual(["list"]);
+    expect(types("~~~~ js\ncode\n~~~~~  ")).toEqual(["code"]);
+    expect(types("```\ncode\n~~~\n```\ntext")).toEqual(["code", "paragraph"]);
+    expect(types("``` a`b")).toEqual(["paragraph"]);
+    expect(types("1.  item\n2.  item")).toEqual(["list"]);
+    expect(types("a|b\n-|-\n1|2")).toEqual(["table"]);
+    expect(types("a|b\n | :-: | --: | \n1|2")).toEqual(["table"]);
+    expect(types("a|b\n-||\n1|2")).toEqual(["paragraph"]);
+    expect(types("a|b\n||\n1|2")).toEqual(["paragraph"]);
+    expect(types("a|b\n- -|-\n1|2")).toEqual(["paragraph", "list"]);
+  });
+
+  it("keeps links and emphasis next to openers that lead nowhere", () => {
+    const runs = (source: string): unknown[] => parseInline(source);
+    expect(runs("[a [b](x) c](")).toEqual([
+      { text: "[a " },
+      { text: "b", link: "x" },
+      { text: " c](" },
+    ]);
+    expect(runs("[a](b [c](d)")).toEqual([{ text: "a", link: "b" }]);
+    expect(runs("\\[a](b) [c](d)")).toEqual([{ text: "[a](b) " }, { text: "c", link: "d" }]);
+    expect(runs("**a _b_ c")).toEqual([
+      { text: "**a " },
+      { text: "b", italic: true },
+      { text: " c" },
+    ]);
+    expect(runs("_a_b _c_")).toEqual([{ text: "a_b _c", italic: true }]);
+    expect(runs("__a _b_")).toEqual([{ text: "_" }, { text: "a _b", italic: true }]);
+  });
+
+  it("stops nesting at 100 levels and keeps the rest as text", () => {
+    const depthOf = (blocks: MdBlock[]): number => {
+      const b = blocks[0]!;
+      if (b.type === "blockquote") return 1 + depthOf(b.blocks);
+      if (b.type === "list") return 1 + depthOf(b.items[0]!);
+      return 0;
+    };
+    const text = (blocks: MdBlock[]): string => {
+      const b = blocks[0]!;
+      if (b.type === "blockquote") return text(b.blocks);
+      if (b.type === "list") return text(b.items[0]!);
+      return b.type === "paragraph" ? b.inline.map((r) => r.text).join("") : "";
+    };
+    expect(depthOf(parseMarkdown("> ".repeat(100) + "x"))).toBe(100);
+    expect(text(parseMarkdown("> ".repeat(100) + "x"))).toBe("x");
+    expect(depthOf(parseMarkdown("> ".repeat(150) + "x"))).toBe(101);
+    expect(text(parseMarkdown("> ".repeat(150) + "x"))).toBe("> ".repeat(49) + "x");
+    expect(depthOf(parseMarkdown("- ".repeat(150) + "x"))).toBe(101);
+    expect(text(parseMarkdown("- ".repeat(150) + "x"))).toBe("- ".repeat(49) + "x");
+
+    const links = (n: number): MdRun[] => parseInline("[".repeat(n) + "x" + "](u)".repeat(n));
+    expect(links(100)).toEqual([{ text: "x", link: "u" }]);
+    expect(links(150)).toEqual([{ text: "[".repeat(49) + "x" + "](u)".repeat(49), link: "u" }]);
   });
 });

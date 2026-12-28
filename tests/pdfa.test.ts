@@ -510,6 +510,49 @@ describe("facturX()", () => {
     expect(() => facturX(archivable(), 1 as never, { profile: "EN 16931" })).toThrow(/Uint8Array/);
   });
 
+  it("reads the guideline from the first ID after the context element", () => {
+    const xml = (context: string): string =>
+      `<rsm:CrossIndustryInvoice>${context}</rsm:CrossIndustryInvoice>`;
+    const accepts = (context: string): void => {
+      expect(() => facturX(archivable(), xml(context), { profile: "EN 16931" })).not.toThrow();
+    };
+    const open = "<ram:GuidelineSpecifiedDocumentContextParameter>";
+    accepts(`${open}<ram:ID>${EN16931}</ram:ID>`);
+    accepts(`${open}\n\t <ram:ID schemeID="x">\n  ${EN16931} \n</ram:ID>`);
+    accepts(`<GuidelineSpecifiedDocumentContextParameter a="b"><ID>${EN16931}</ID>`);
+    accepts(`<ram:ID>urn:other</ram:ID>${open}<ram:ID>${EN16931}</ram:ID><ram:ID>urn:x</ram:ID>`);
+
+    const missing = /GuidelineSpecifiedDocumentContextParameter\/ID/;
+    const refuses = (context: string, message: RegExp): void => {
+      expect(() => facturX(archivable(), xml(context), { profile: "EN 16931" })).toThrow(message);
+    };
+    refuses(`<ram:ID>${EN16931}</ram:ID>`, missing);
+    refuses(`${open}<ram:Name>${EN16931}</ram:Name>`, missing);
+    refuses(`${open}<ram:ID>urn:factur-x.eu:1p0:minimum</ram:ID>`, /does not match the profile/);
+    // Not XML, but it must be told apart just as fast.
+    expect(() =>
+      facturX(archivable(), `<rsm:CrossIndustryInvoice>${open}<ram:ID`, { profile: "EN 16931" }),
+    ).toThrow(missing);
+    expect(() =>
+      facturX(archivable(), `<rsm:CrossIndustryInvoice>${open}<ram:ID>${EN16931}`, {
+        profile: "EN 16931",
+      }),
+    ).toThrow(missing);
+  });
+
+  it("checks XML with a long run of blanks in the ID once", () => {
+    // 2,000 blanks in an ID element that never closes took 4 s.
+    const xml =
+      "<rsm:CrossIndustryInvoice><ram:GuidelineSpecifiedDocumentContextParameter><ram:ID>" +
+      " ".repeat(2000) +
+      "x";
+    const start = performance.now();
+    expect(() => facturX(archivable(), xml, { profile: "EN 16931" })).toThrow(
+      /GuidelineSpecifiedDocumentContextParameter\/ID/,
+    );
+    expect(performance.now() - start).toBeLessThan(250);
+  });
+
   it("skips the plausibility check on request", () => {
     expect(() =>
       facturX(archivable(), "<anything/>", { profile: "EN 16931", checkXml: false }),

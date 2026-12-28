@@ -90,6 +90,31 @@ const invalid = (message: string): FastPDFError =>
  * profile that contradicts the XML (BR-HYBRID-15). Schema and business-rule
  * validation is the job of an EN 16931 validator.
  */
+const CONTEXT_OPEN_RE = /<(?:[\w.-]+:)?GuidelineSpecifiedDocumentContextParameter[\s>]/;
+const ID_OPEN_RE = /<(?:[\w.-]+:)?ID/g;
+
+/**
+ * The text of the first ID element after the opening
+ * GuidelineSpecifiedDocumentContextParameter tag, trimmed, or null.
+ *
+ * Read in steps, each a single pass over the XML. As one expression
+ * ("…context…[\s\S]*?<ID…>\s*([^<]*?)\s*<") the blanks around the value could
+ * be split three ways, and XML that never closes the element made the engine
+ * try them all: seconds for a few thousand blanks.
+ */
+function guidelineId(xml: string): string | null {
+  const context = CONTEXT_OPEN_RE.exec(xml);
+  if (context === null) return null;
+  ID_OPEN_RE.lastIndex = context.index + context[0].length;
+  const id = ID_OPEN_RE.exec(xml);
+  if (id === null) return null;
+  const tagEnd = xml.indexOf(">", id.index + id[0].length);
+  if (tagEnd === -1) return null;
+  const next = xml.indexOf("<", tagEnd + 1);
+  if (next === -1) return null;
+  return xml.slice(tagEnd + 1, next).trim();
+}
+
 function checkXml(xml: string, profile: FacturXProfile): void {
   if (!/<(?:[\w.-]+:)?CrossIndustryInvoice[\s>]/.test(xml)) {
     throw invalid(
@@ -97,16 +122,12 @@ function checkXml(xml: string, profile: FacturXProfile): void {
         "invoice (UBL is not accepted in a hybrid PDF).",
     );
   }
-  const context =
-    /<(?:[\w.-]+:)?GuidelineSpecifiedDocumentContextParameter[\s>][\s\S]*?<(?:[\w.-]+:)?ID[^>]*>\s*([^<]*?)\s*</.exec(
-      xml,
-    );
-  if (context === null) {
+  const id = guidelineId(xml);
+  if (id === null) {
     throw invalid(
       "the XML has no GuidelineSpecifiedDocumentContextParameter/ID, so its profile cannot be checked.",
     );
   }
-  const id = context[1]!;
   if (!GUIDELINE[profile](id.toLowerCase())) {
     throw invalid(
       `the XML declares the guideline "${id}", which does not match the profile "${profile}". ` +

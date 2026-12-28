@@ -6,6 +6,50 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.1] — 2026-12-26
+
+A security release. If you pass Markdown or invoice XML that somebody else
+wrote to fast-pdf on a server, upgrade.
+
+### Security
+
+- **`markdown()` could be kept busy for seconds to minutes by one line**
+  (CWE-1333, inefficient regular expression). A heading line with a long run
+  of spaces or tabs before its last word — `"# a" + "\t".repeat(4000) + "b"` —
+  made the heading expression try every way of dividing the blanks between
+  its parts: about 0.5 s for 1,000 blanks, 4 s for 2,000, and eight times more
+  with every doubling. The call is synchronous, so a server rendering Markdown
+  sent by its users answered nothing else meanwhile. Affected: 0.5.0 (which
+  added `markdown()`) to 1.2.0. Reported by F1Security Team HLML (@HLMLSAMDO).
+- **The same class of problem in the rest of the Markdown parser**, found
+  while fixing the report. These grew with the square of the line length
+  (0.5 to 1.4 s for a line of 20,000 characters, four times more with every
+  doubling): a heading with a long closing run of `#`, a fence info string, a
+  list item holding a U+2028 line separator, a table delimiter row, and lines
+  of `_`, `[` or `![` that never close.
+- **Deeply nested Markdown no longer overflows the stack.** A list item
+  nested in a list item a few thousand times (`"- ".repeat(10000)`), and
+  quotes and links likewise, ended in a `RangeError` (maximum call stack
+  size exceeded).
+- **The XML check of `facturX()`** took as long as the heading did (4 s for
+  2,000 blanks) when the `ID` element of the guideline held a long run of
+  blanks and was never closed. That XML normally comes from your own
+  application, which is why it matters less — but not if you embed uploads.
+
+All of them are now read in time proportional to the input: a hostile line
+of one megabyte parses in well under a second. The block starts of the
+Markdown parser are scanned by hand instead of by backtracking expressions,
+the inline parser remembers what a failed search already established, and
+`tests/markdown.test.ts` holds every line that was slow.
+
+### Changed
+
+- **Markdown nests at most 100 levels deep** — quotes and list items on the
+  block side, links and emphasis on the inline side. Whatever lies deeper is
+  kept as plain text. Nothing else about the parser's output changed: old
+  and new were compared on 32 million generated documents without a single
+  difference.
+
 ## [1.2.0] — 2026-11-27
 
 Typography and forms: embedded fonts are kerned and form ligatures, lines can
