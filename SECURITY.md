@@ -91,7 +91,8 @@ What the library guarantees:
 - **Markdown is parsed in linear time.** `markdown()` reads every line once,
   whatever it holds: no expression in the parser can be made to retry a match
   over and over (fixed in 1.2.1 — up to 1.2.0 a single line of a few thousand
-  blanks could keep the call busy for seconds to minutes), and nesting stops
+  blanks could keep the call busy for seconds to minutes; 1.2.2 closed the
+  last such line, a run of tens of thousands of backticks), and nesting stops
   at 100 levels instead of exhausting the call stack. The time and memory a
   document takes still grow with its size, so **apply a length limit to
   Markdown you did not write** before you pass it on, as you would to any

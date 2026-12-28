@@ -183,6 +183,9 @@ describe("parseMarkdown on hostile input", () => {
   const BUDGET_MS = 250;
   const cubic = 2000;
   const quadratic = 20_000;
+  // Runs of 280, 279, … 1 backticks: none finds a later run of its own length.
+  const shrinkingTicks = (longest: number): string =>
+    Array.from({ length: longest }, (_, k) => "`".repeat(longest - k)).join("x");
   const hostile: [string, string][] = [
     ["heading, tabs before the last word", "# a" + "\t".repeat(cubic) + "b"],
     ["heading, spaces before the last word", "# a" + " ".repeat(cubic) + "b"],
@@ -199,6 +202,8 @@ describe("parseMarkdown on hostile input", () => {
     ["list nested in every item", "- ".repeat(quadratic / 2) + "x"],
     ["quote nested in every quote", ">".repeat(quadratic) + "x"],
     ["link nested in every label", "[".repeat(quadratic / 5) + "a" + "](b)".repeat(quadratic / 5)],
+    ["backticks that never close", "`".repeat(quadratic * 2) + "x`"],
+    ["backtick runs, each shorter than the last", shrinkingTicks(280)],
   ];
   it.each(hostile)("reads the line once: %s", (_name, source) => {
     const start = performance.now();
@@ -210,6 +215,22 @@ describe("parseMarkdown on hostile input", () => {
     const doc = new PDFDocument();
     for (const [, source] of hostile) doc.markdown(source);
     expect((await doc.render()).length).toBeGreaterThan(0);
+  });
+
+  it("keeps the code span grammar", () => {
+    const code = (text: string): MdRun => ({ text, code: true });
+    expect(parseInline("`a`")).toEqual([code("a")]);
+    expect(parseInline("``a`b``")).toEqual([code("a`b")]);
+    expect(parseInline("a ` b")).toEqual([{ text: "a ` b" }]);
+    expect(parseInline("```")).toEqual([{ text: "```" }]);
+    // A run with no later run of its length opens with as many of its last
+    // backticks as a later run can match; the ones before stay text.
+    expect(parseInline("```x`")).toEqual([{ text: "``" }, code("x")]);
+    expect(parseInline("```x``y`")).toEqual([{ text: "`" }, code("x"), { text: "y`" }]);
+    expect(parseInline("`a``")).toEqual([code("a"), { text: "`" }]);
+    expect(parseInline("``a`b`c")).toEqual([{ text: "`" }, code("a"), { text: "b`c" }]);
+    // An escaped backtick is text, and the run goes on after it.
+    expect(parseInline("\\``a`")).toEqual([{ text: "`" }, code("a")]);
   });
 
   it("keeps the heading grammar", () => {

@@ -350,6 +350,11 @@ export function parseInline(text: string, base: Omit<MdRun, "text"> = {}, depth 
   let brackets: Int32Array | null = null; // "[" → its "]", by position
   let lastParen: number | undefined; // the last ")" of the text
   const noCloserFor = new Set<string>(); // emphasis markers with no closer left
+  // The runs of backticks in `text`, counted at the first one. Searching the
+  // text for a closing run instead, again with one backtick fewer whenever
+  // none was found, made a line of backticks cost its length squared.
+  let ticks: TickRuns | null = null;
+  let tick = 0; // the run `i` is in, or the next one
   // Below the nesting limit a label or emphasised span stays plain text.
   const nested = (inner: string, style: Omit<MdRun, "text">): MdRun[] =>
     depth >= MAX_NESTING ? [{ ...style, text: inner }] : parseInline(inner, style, depth + 1);
@@ -378,23 +383,30 @@ export function parseInline(text: string, base: Omit<MdRun, "text"> = {}, depth 
     }
 
     if (c === "`") {
-      let n = 1;
-      while (text[i + n] === "`") n++;
-      const ticks = "`".repeat(n);
-      const close = text.indexOf(ticks, i + n);
-      if (close !== -1) {
-        flush();
-        runs.push({
-          ...base,
-          text: text
-            .slice(i + n, close)
-            .replace(/\s+/g, " ")
-            .trim(),
-          code: true,
-        });
-        i = close + n;
+      ticks ??= tickRuns(text);
+      while (ticks.end[tick]! <= i) tick++;
+      const from = ticks.end[tick]!;
+      const n = from - i;
+      // The run opens a code span that the first later run of its length
+      // closes. With no such run it opens with as many of its last backticks
+      // as a later run can match, and the ones before them stay text.
+      const open = Math.min(n, ticks.after[tick]!);
+      buf += "`".repeat(n - open);
+      if (open === 0) {
+        i = from;
         continue;
       }
+      let closer = tick + 1;
+      while (ticks.len[closer]! < open) closer++;
+      const close = ticks.end[closer]! - ticks.len[closer]!;
+      flush();
+      runs.push({
+        ...base,
+        text: text.slice(from, close).replace(/\s+/g, " ").trim(),
+        code: true,
+      });
+      i = close + open;
+      continue;
     }
 
     if (c === "!" && text[i + 1] === "[") {
@@ -444,6 +456,32 @@ export function parseInline(text: string, base: Omit<MdRun, "text"> = {}, depth 
   }
   flush();
   return runs;
+}
+
+/** Every run of backticks: where it ends, its length, the longest run after it. */
+interface TickRuns {
+  end: number[];
+  len: number[];
+  after: number[];
+}
+
+function tickRuns(text: string): TickRuns {
+  const end: number[] = [];
+  const len: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] !== "`") continue;
+    const start = i;
+    while (text[i + 1] === "`") i++;
+    end.push(i + 1);
+    len.push(i + 1 - start);
+  }
+  const after: number[] = [];
+  let longest = 0;
+  for (let r = end.length - 1; r >= 0; r--) {
+    after[r] = longest;
+    longest = Math.max(longest, len[r]!);
+  }
+  return { end, len, after };
 }
 
 function findEmphasisClose(text: string, from: number, marker: string, ch: string): number {
