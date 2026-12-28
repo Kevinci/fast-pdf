@@ -6,6 +6,27 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.2] — 2026-12-28
+
+A follow-up to 1.2.1, which left one slow line in the Markdown parser.
+
+### Security
+
+- **A long run of backticks that nothing closes** still cost the square of
+  its length (CWE-1333): ``"`".repeat(64000) + "x`"`` kept `markdown()` busy
+  for about 4 s, 128,000 backticks for 18 s. When a run of backticks found no
+  closing run of its length, the parser tried again with one backtick fewer,
+  searching to the end of the text each time. Much weaker than the heading
+  line fixed in 1.2.1 — it takes tens of thousands of characters in one line,
+  which a length limit on foreign Markdown stops — but not the linear time
+  1.2.1 promised. Affected: 0.5.0 to 1.2.1. Found by F1Security Team HLML
+  (@HLMLSAMDO) when they tested 1.2.1.
+
+The runs of backticks in a text are now counted once, and a run looks its
+closer up in that count instead of searching for it: a megabyte of backticks
+parses in a few milliseconds. The output is unchanged; old and new parser were
+compared on 5 million generated documents without a difference.
+
 ## [1.2.1] — 2026-12-26
 
 A security release. If you pass Markdown or invoice XML that somebody else

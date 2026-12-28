@@ -1047,7 +1047,7 @@ strings are escaped before touching PDF syntax, so untrusted data in text,
 tables or metadata cannot inject PDF operators. Dangerous link schemes
 (`javascript:`, `file:`, `data:`, `vbscript:`) are rejected, the image
 parsers are hardened against malformed files and decompression bombs, and
-`markdown()` reads its input in linear time (since 1.2.1 — put a length limit
+`markdown()` reads its input in linear time (since 1.2.2 — put a length limit
 on Markdown you did not write all the same).
 See [SECURITY.md](SECURITY.md) for the threat model and how to report
 vulnerabilities.
