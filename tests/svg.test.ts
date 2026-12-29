@@ -49,6 +49,56 @@ describe("parseXml", () => {
   });
 });
 
+describe("parseXml on hostile input", () => {
+  // An SVG is often an upload. The budget only has to tell a single pass
+  // (a few milliseconds) from the quadratic retry it replaces, which took
+  // 2.6 s for the first case below.
+  const BUDGET_MS = 250;
+  const n = 40_000;
+  const hostile: [string, string][] = [
+    ["an attribute name no '=' follows", `<svg><a ${"x".repeat(n)}></a></svg>`],
+    ["names separated by blanks, none with a value", `<svg><a ${"x ".repeat(n)}></a></svg>`],
+    ["a name followed by blanks only", `<svg><a x${" ".repeat(n)}y></a></svg>`],
+    ["quotes that never close", `<svg><a ${"x='".repeat(n / 2)}></a></svg>`],
+    ["equals signs without a value", `<svg><a ${"x=".repeat(n)}></a></svg>`],
+  ];
+  it.each(hostile)("reads a tag once: %s", (_name, source) => {
+    const start = performance.now();
+    parseXml(source);
+    expect(performance.now() - start).toBeLessThan(BUDGET_MS);
+  });
+
+  it("still reads the attributes around the noise", () => {
+    const tag = parseXml(
+      `<svg><a bare x = "1" y='2' xlink:href="#a" bad=unquoted z="a &amp; b" open="></a></svg>`,
+    ).children[0]!;
+    expect(tag.attrs).toEqual({ x: "1", y: "2", href: "#a", z: "a & b" });
+  });
+
+  it("refuses nesting deep enough to overflow the stack, with a typed error", () => {
+    const deep = (levels: number): string =>
+      `<svg>${"<g>".repeat(levels)}<rect width="1" height="1"/>${"</g>".repeat(levels)}</svg>`;
+    expect(() => new PDFDocument().svg(deep(200))).not.toThrow();
+    for (const levels of [300, 100_000]) {
+      expect(() => new PDFDocument().svg(deep(levels))).toThrow(
+        expect.objectContaining({ name: "FastPDFError", code: "INVALID_ARGUMENT" }),
+      );
+    }
+  });
+
+  it("leaves an entity it does not know as written", () => {
+    // Looked up in a plain object, `constructor` and `toString` are found —
+    // on Object.prototype — and their source text ended up in the drawing.
+    const text = parseXml("<svg><text>&constructor; &toString; &lt;</text></svg>").children[0]!;
+    expect(text.text).toBe("&constructor; &toString; <");
+  });
+
+  it("leaves a character reference outside Unicode as written", () => {
+    const text = parseXml("<svg><text>&#x110000; &#99999999; &#x41;</text></svg>").children[0]!;
+    expect(text.text).toBe("&#x110000; &#99999999; A");
+  });
+});
+
 describe("parsePath", () => {
   it("handles absolute and relative move/line and H/V", () => {
     const segs = parsePath("M10 10 L20 20 H30 V40 l5 5 Z");

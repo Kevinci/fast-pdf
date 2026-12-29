@@ -112,6 +112,9 @@
     "form": "tsx examples/form.ts",
     "hostile": "node scripts/make-hostile-pdf.mjs",
     "audit": "node scripts/audit-pdf.mjs",
+    "security": "npm run security:deps && npm run security:code",
+    "security:deps": "npm audit --omit=dev --audit-level=high && if command -v osv-scanner >/dev/null 2>&1; then osv-scanner scan source -r .; else echo 'security:deps: osv-scanner is not installed, that scan was SKIPPED (brew install osv-scanner)'; fi",
+    "security:code": "semgrep scan --config p/cwe-top-25 --config p/javascript --config p/typescript --error",
     "docs:demo": "npm run build && tailwindcss -i docs/demo.input.css -o docs/demo.tw.css --minify && node docs/build-demo.mjs"
   },
   "devDependencies": {
@@ -122,6 +125,8 @@
     "esbuild": "^0.27.2",
     "eslint": "^10.8.0",
     "eslint-config-prettier": "^10.1.8",
+    "eslint-plugin-regexp": "^3.3.3",
+    "eslint-plugin-security": "^4.2.1",
     "eslint-plugin-unicorn": "^73.0.0",
     "globals": "^17.9.0",
     "prettier": "^3.9.6",

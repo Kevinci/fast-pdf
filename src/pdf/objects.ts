@@ -45,6 +45,34 @@ export type PDFValue =
   | PDFValue[]
   | { [key: string]: PDFValue | undefined };
 
+/**
+ * Store a dictionary entry under a key that comes from a parsed file.
+ *
+ * A plain `dict[key] = value` is not an assignment for one key: on an ordinary
+ * object, `__proto__` is an accessor, so a PDF name `/__proto__` would replace
+ * the dictionary's prototype instead of adding an entry (CWE-1321). Lookups
+ * would then see keys the dictionary does not have — a filter reading
+ * `action.S` would be answered by the attacker's prototype while the copy that
+ * follows carries the real, unchecked entries. Defining the property keeps
+ * every key what it is in the file: an entry, and nothing else.
+ */
+export function setEntry(
+  dict: { [key: string]: PDFValue | undefined },
+  key: string,
+  value: PDFValue | undefined,
+): void {
+  if (key === "__proto__") {
+    Object.defineProperty(dict, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  } else {
+    dict[key] = value;
+  }
+}
+
 /** Format a number the PDF way: no exponent, few decimals, no trailing zeros. */
 export function fmtNumber(n: number): string {
   // Last line of defence: public entry points validate first (src/validate.ts),
@@ -55,6 +83,9 @@ export function fmtNumber(n: number): string {
   if (Math.abs(n) >= 1e21)
     throw new FastPDFError(`Number too large for PDF output: ${n}`, "INVALID_NUMBER");
   if (Number.isInteger(n)) return String(n);
+  // False positive: the input is toFixed(4) of a number below 1e21, at most
+  // 26 characters long and never attacker-shaped.
+  // eslint-disable-next-line regexp/no-super-linear-move -- see above
   return n.toFixed(4).replace(/0+$/, "").replace(/\.$/, "");
 }
 

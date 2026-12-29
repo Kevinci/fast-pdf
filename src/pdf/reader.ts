@@ -18,7 +18,7 @@
  */
 import { FastPDFError } from "../errors";
 import { inflate, supportsDecompression } from "./compress";
-import { HexString, Name, PDFString, Ref, latin1String, type PDFValue } from "./objects";
+import { HexString, Name, PDFString, Ref, latin1String, setEntry, type PDFValue } from "./objects";
 import type { PageSize } from "../types/index";
 
 /** A PDF dictionary as read from a file. */
@@ -68,6 +68,26 @@ export interface PDFInfo {
 
 /** Decoded streams are bounded so a crafted "zlib bomb" cannot exhaust memory. */
 const MAX_DECODED = 64 * 1024 * 1024;
+/**
+ * What all streams of one file may decode to together: this much, plus
+ * `DECODED_PER_BYTE` for every byte of the file. The cap above bounds one
+ * stream; without a total, a file that points at a hundred small bombs — or
+ * lists the same one a thousand times as a page's /Contents — still decodes
+ * gigabytes, 64 MB at a time.
+ */
+const MAX_DECODED_TOTAL = 4 * MAX_DECODED;
+const DECODED_PER_BYTE = 16;
+/**
+ * How many bytes the reader may parse per byte of input, plus a fixed
+ * allowance for small files. Objects in a real file do not overlap, so reading
+ * all of them — twice, when a stale table forces a rescan — costs a small
+ * multiple of the file size. A crafted file can declare thousands of objects
+ * that all begin inside the same long string, so that each one is parsed to
+ * the end of the file and kept: quadratic time, and memory with it. 100 kB
+ * built that way exhausted a 4 GB heap.
+ */
+const PARSE_PER_BYTE = 16;
+const PARSE_ALLOWANCE = 1024 * 1024;
 /** Guard against pathologically nested arrays and dictionaries. */
 const MAX_DEPTH = 128;
 /** How far back from EOF to look for the `startxref` keyword. */
@@ -310,7 +330,7 @@ class Lexer {
       if (this.atEnd) bad("Unterminated dictionary");
       if (this.at() !== 0x2f) bad(`Expected a name key at byte ${this.pos}`);
       const key = this.name().value;
-      out[key] = this.value(depth + 1);
+      setEntry(out, key, this.value(depth + 1));
     }
   }
 }
@@ -408,8 +428,19 @@ export class PDFReader {
   /** objStm object number → decoded bytes and the offsets of its members. */
   private readonly objStms = new Map<
     number,
-    { bytes: Uint8Array; offsets: { num: number; at: number }[] }
+    {
+      bytes: Uint8Array;
+      offsets: { num: number; at: number }[];
+      /** Object number → entry, built on the first lookup the index misses. */
+      byNum?: Map<number, { num: number; at: number }>;
+    }
   >();
+  /** Bytes parsed so far, and how many this file is allowed (see PARSE_PER_BYTE). */
+  private parsed = 0;
+  private parseBudget: number;
+  /** Bytes decoded so far, and how many this file is allowed. */
+  private decodedTotal = 0;
+  private readonly decodeBudget: number;
   /** Object numbers currently being fetched — breaks reference cycles. */
   private readonly loading = new Set<number>();
   private trailer: PDFDict = {};
@@ -421,6 +452,16 @@ export class PDFReader {
   private constructor(bytes: Uint8Array, version: string) {
     this.lexer = new Lexer(bytes);
     this.version = version;
+    this.parseBudget = PARSE_ALLOWANCE + PARSE_PER_BYTE * bytes.length;
+    this.decodeBudget = MAX_DECODED_TOTAL + DECODED_PER_BYTE * bytes.length;
+  }
+
+  /** Count parsed bytes against the budget; a file that exceeds it is refused. */
+  private chargeParsed(count: number): void {
+    this.parsed += Math.max(0, count);
+    if (this.parsed > this.parseBudget) {
+      bad("This PDF declares objects that overlap, so the same bytes are parsed again and again");
+    }
   }
 
   /** Parse the cross-reference information of a PDF file. */
@@ -584,22 +625,21 @@ export class PDFReader {
     this.cache.clear();
     this.objStms.clear();
     const text = latin1String(this.lexer.bytes);
-    const pattern = /(\d+)[\x00\t\f\r\n ]+(\d+)[\x00\t\f\r\n ]+obj\b/g;
-    for (let m = pattern.exec(text); m !== null; m = pattern.exec(text)) {
-      // Reject a match that starts mid-number ("12 0 obj" inside "912 0 obj").
-      const before = m.index > 0 ? text.charCodeAt(m.index - 1) : 0x20;
-      if (isDigit(before)) continue;
-      const num = parseInt(m[1]!, 10);
+    for (const header of objectHeaders(text)) {
       // An object-stream entry always wins: scanning only finds top-level
       // objects, so overwriting one would resurrect the superseded revision of
       // an object that a later update moved into a stream.
-      if (this.xref.get(num)?.kind === "instream") continue;
-      this.xref.set(num, { kind: "offset", offset: m.index });
+      if (this.xref.get(header.num)?.kind === "instream") continue;
+      this.xref.set(header.num, { kind: "offset", offset: header.offset });
     }
     if (this.trailer.Root === undefined) {
       // Prefer a real trailer; otherwise look for the catalog itself.
+      // Newest first, and only the newest few. Every attempt may read to the
+      // end of the file before it fails, so trying each of the thousands of
+      // `trailer` keywords a crafted file can hold is quadratic (CWE-400):
+      // 400 kB of them took 43 s. A real file has one per saved revision.
       const trailers = [...text.matchAll(/trailer/g)].map((m) => m.index);
-      for (const at of trailers.reverse()) {
+      for (const at of trailers.reverse().slice(0, MAX_TRAILER_ATTEMPTS)) {
         try {
           const lexer = new Lexer(this.lexer.bytes);
           lexer.pos = at + "trailer".length;
@@ -633,6 +673,18 @@ export class PDFReader {
   private parseIndirectAt(offset: number): PDFObject {
     const lexer = this.lexer;
     lexer.pos = offset;
+    let scanned = 0;
+    try {
+      return this.parseIndirect(offset, (count) => (scanned = count));
+    } finally {
+      // Charged on failure too: an unterminated string is read to the end of
+      // the file before it is rejected.
+      this.chargeParsed(lexer.pos - offset + scanned);
+    }
+  }
+
+  private parseIndirect(offset: number, scannedForEnd: (count: number) => void): PDFObject {
+    const lexer = this.lexer;
     const num = lexer.integer();
     const gen = lexer.integer();
     if (num === null || gen === null || !lexer.eatKeyword("obj")) {
@@ -657,6 +709,7 @@ export class PDFReader {
       // A wrong or indirect-and-unreachable /Length is common; find the
       // keyword instead and drop the EOL that precedes it.
       end = indexOfBytes(lexer.bytes, "endstream", start);
+      scannedForEnd((end < 0 ? lexer.bytes.length : end) - start);
       if (end < 0) bad(`Unterminated stream at byte ${offset}`);
       if (lexer.bytes[end - 1] === 0x0a) end--;
       if (lexer.bytes[end - 1] === 0x0d) end--;
@@ -723,16 +776,29 @@ export class PDFReader {
       }
       parsed = { bytes, offsets };
       this.objStms.set(streamNum, parsed);
+      // The members are parsed out of the decoded bytes, so those count as
+      // input too.
+      this.parseBudget += PARSE_PER_BYTE * bytes.length;
     }
     // The index is authoritative, but a wrong one is recoverable by number.
-    const entry =
-      parsed.offsets[index]?.num === wanted
-        ? parsed.offsets[index]
-        : parsed.offsets.find((o) => o.num === wanted);
+    let entry = parsed.offsets[index];
+    if (entry?.num !== wanted) {
+      // Looked up in a map built once. Searching the list for every miss is
+      // quadratic when a table gets every index wrong.
+      if (parsed.byNum === undefined) {
+        parsed.byNum = new Map();
+        for (const o of parsed.offsets) if (!parsed.byNum.has(o.num)) parsed.byNum.set(o.num, o);
+      }
+      entry = parsed.byNum.get(wanted);
+    }
     if (entry === undefined) return null;
     const lexer = new Lexer(parsed.bytes);
     lexer.pos = entry.at;
-    return lexer.value();
+    try {
+      return lexer.value();
+    } finally {
+      this.chargeParsed(lexer.pos - entry.at);
+    }
   }
 
   /** Decode a structural stream (/XRef, /ObjStm) — FlateDecode only. */
@@ -757,6 +823,10 @@ export class PDFReader {
       }
       try {
         data = await inflate(data, MAX_DECODED);
+        this.decodedTotal += data.length;
+        if (this.decodedTotal > this.decodeBudget) {
+          bad("This PDF's streams decompress to more data than a file of its size can hold");
+        }
       } catch (error) {
         if (error instanceof FastPDFError) throw error;
         bad(`Could not inflate a stream: ${(error as Error).message}`);
@@ -974,6 +1044,44 @@ export async function pdfInfo(bytes: Uint8Array): Promise<PDFInfo> {
 }
 
 // ── Small shared helpers ───────────────────────────────────────────────
+
+/** How many `trailer` keywords the recovery scan tries, newest first. */
+const MAX_TRAILER_ATTEMPTS = 64;
+
+/** Whitespace that may separate the parts of an `N G obj` header. */
+const isHeaderWs = (c: number): boolean =>
+  c === 0x00 || c === 0x09 || c === 0x0a || c === 0x0c || c === 0x0d || c === 0x20;
+
+/** A character that would continue the word, making "obj" part of "object". */
+const isWordChar = (c: number): boolean =>
+  isDigit(c) || (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a) || c === 0x5f;
+
+/**
+ * Every `N G obj` header in a file, in file order.
+ *
+ * Found by looking for the keyword and reading backwards from it, so each byte
+ * is visited a bounded number of times: the two numbers and the blanks before
+ * an `obj` end at the previous one at the latest. The regular expression this
+ * replaces, `(\d+)\s+(\d+)\s+obj`, read forwards and started over at every
+ * digit of a run that no header followed — quadratic in the length of the run
+ * (CWE-1333). A 200 kB file of digits without a cross-reference table kept
+ * `pdfInfo()` busy for a minute.
+ */
+export function* objectHeaders(text: string): Generator<{ num: number; offset: number }> {
+  for (let at = text.indexOf("obj"); at !== -1; at = text.indexOf("obj", at + 3)) {
+    if (at + 3 < text.length && isWordChar(text.charCodeAt(at + 3))) continue;
+    let i = at;
+    const back = (accept: (c: number) => boolean): boolean => {
+      const from = i;
+      while (i > 0 && accept(text.charCodeAt(i - 1))) i--;
+      return i < from;
+    };
+    if (!back(isHeaderWs) || !back(isDigit) || !back(isHeaderWs)) continue;
+    const numEnd = i;
+    if (!back(isDigit)) continue;
+    yield { num: parseInt(text.slice(i, numEnd), 10), offset: i };
+  }
+}
 
 /** Narrow a parsed value to a dictionary (arrays and wrappers are not). */
 export function asDict(value: PDFValue | PDFObject | undefined): PDFDict | undefined {

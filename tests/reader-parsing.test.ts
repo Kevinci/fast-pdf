@@ -1,6 +1,7 @@
+import { deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { PDFDocument, pdfInfo } from "../src/index";
-import { PDFReader, PDFStream, asArray, asDict, isName } from "../src/pdf/reader";
+import { PDFReader, PDFStream, asArray, asDict, isName, objectHeaders } from "../src/pdf/reader";
 import { HexString, Name, PDFString, Ref, latin1String } from "../src/pdf/objects";
 import { makeObjStmPdf, makeRawPdf, type RawObject } from "./helpers";
 
@@ -87,6 +88,20 @@ describe("PDF tokenizer", () => {
     expect(dict.F).toBe(false);
     expect(dict.N).toBe(null);
     expect(dict.After).toBe(7);
+  });
+
+  it("reads a /__proto__ key as an entry, not as the dictionary's prototype", async () => {
+    // CWE-1321: assigning to `__proto__` on a plain object swaps its prototype,
+    // so lookups would be answered by a dictionary the file nested inside.
+    const reader = await PDFReader.open(
+      doc({ 9: "<< /__proto__ << /S /URI /Injected 1 >> /Own 2 >>" }),
+    );
+    const dict = asDict(await reader.object(9))!;
+    expect(dict.S).toBeUndefined();
+    expect(dict.Injected).toBeUndefined();
+    expect(Object.getPrototypeOf(dict)).toBe(Object.prototype);
+    expect(Object.keys(dict)).toEqual(["__proto__", "Own"]);
+    expect(({} as Record<string, unknown>).Injected).toBeUndefined();
   });
 
   it("tells an indirect reference from three consecutive numbers", async () => {
@@ -203,6 +218,116 @@ describe("stream parsing", () => {
     await ok.append(await makeObjStmPdf({ objStmPadding: 1024 }));
     expect(latin1String(await ok.render())).toContain("20 20 120 60 re f");
   }, 30_000);
+});
+
+// ── Work a crafted file can demand ────────────────────────────────────
+
+describe("reader work is bounded by the size of the file", () => {
+  // Each of these files is small and once cost seconds to minutes, or the
+  // whole heap. The budget only has to tell a single pass (milliseconds) from
+  // that; the sizes are kept small enough that the unfixed code fails the
+  // assertion instead of taking the test run down with it.
+  const BUDGET_MS = 500;
+  const enc = (text: string): Uint8Array => Uint8Array.from(text, (c) => c.charCodeAt(0));
+  const timed = async (run: () => Promise<unknown>): Promise<number> => {
+    const start = performance.now();
+    await run().catch(() => undefined);
+    return performance.now() - start;
+  };
+
+  it("finds object headers in one pass over a long run of digits", async () => {
+    // CWE-1333: the scan for "N G obj" was a regular expression that started
+    // over at every digit of a run no header follows. 40 kB took 2 s, 200 kB
+    // a minute.
+    for (const payload of ["1".repeat(40_000), `${"1".repeat(20_000)} ${"1".repeat(20_000)}`]) {
+      const bytes = doc({ 4: { stream: payload } }, { xref: "none" });
+      let info: Awaited<ReturnType<typeof pdfInfo>> | undefined;
+      expect(await timed(async () => (info = await pdfInfo(bytes)))).toBeLessThan(BUDGET_MS);
+      expect(info?.pageCount).toBe(1);
+    }
+  });
+
+  it("reads the same headers the pattern it replaces did", () => {
+    const headers = (text: string): [number, number][] =>
+      [...objectHeaders(text)].map((h) => [h.num, h.offset]);
+    expect(headers("1 0 obj<<>>endobj\n23\r\n4\t\x00obj[]")).toEqual([
+      [1, 0],
+      [23, 18],
+    ]);
+    // Not headers: a longer word, a missing number, a missing blank.
+    expect(headers("1 0 object 0 obj 1 0obj endobj 7 obj_ 5 6 obj")).toEqual([[5, 38]]);
+    // The whole number counts, and only the last two before the keyword.
+    expect(headers("912 0 obj 1 2 3 obj")).toEqual([
+      [912, 0],
+      [2, 12],
+    ]);
+  });
+
+  it("tries only the newest trailers when rebuilding", async () => {
+    // CWE-400: every "trailer" keyword was tried, and each try could read to
+    // the end of the file before failing. 100 kB of them took 2 s.
+    const bytes = enc("%PDF-1.7\n" + "trailer<</A(".repeat(8_000));
+    expect(await timed(() => pdfInfo(bytes))).toBeLessThan(BUDGET_MS);
+    // The real trailer is still found behind a few damaged ones.
+    const real = latin1String(doc({}, { xref: "none" }));
+    const info = await pdfInfo(enc(real + "trailer<</A(".repeat(20)));
+    expect(info.pageCount).toBe(1);
+  });
+
+  it("refuses objects that overlap instead of parsing the file once per object", async () => {
+    // CWE-400: 3,000 objects that each open a string closed only at the end of
+    // the file. Every one parses — and was kept — as a string of half the
+    // file's length: 100 kB built this way exhausted a 4 GB heap.
+    let body = "";
+    let kids = "";
+    let count = 0;
+    for (let num = 10; count < 3_000; num++, count++) {
+      body += `${num} 0 obj(`;
+      kids += `${num} 0 R `;
+    }
+    const bytes = enc(
+      "%PDF-1.7\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n" +
+        `2 0 obj<</Type/Pages/Count 1/Kids[3 0 R ${kids}]>>endobj\n` +
+        "3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]>>endobj\n" +
+        `${body}${")".repeat(count)} endobj\ntrailer<</Root 1 0 R>>\n`,
+    );
+    expect(bytes.length).toBeLessThan(80_000);
+    await expect(pdfInfo(bytes)).rejects.toMatchObject({
+      code: "INVALID_PDF_FILE",
+      message: expect.stringContaining("overlap"),
+    });
+    await expect(new PDFDocument().append(bytes)).rejects.toMatchObject({
+      code: "INVALID_PDF_FILE",
+    });
+  });
+
+  it("caps what all streams of a file decode to together", async () => {
+    // The 64 MB cap holds per stream. A page that lists the same 60 MB stream
+    // five times as its /Contents stays under it every time and still asks
+    // for 300 MB — or for 30 GB with a longer list.
+    const stream = deflateSync(new Uint8Array(60 * 1024 * 1024).fill(0x20), { level: 1 });
+    const page = (refs: number): Uint8Array =>
+      doc({
+        3:
+          "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] " +
+          `/Contents [${"4 0 R ".repeat(refs)}] >>`,
+        4: { dict: "/Filter /FlateDecode", stream },
+      });
+    expect(page(5).length).toBeLessThan(400_000);
+    const wrapped = async (bytes: Uint8Array): Promise<Uint8Array> => {
+      const pdf = new PDFDocument({ compress: false });
+      // Scaling onto this document's page size wraps the page in a form, which
+      // is the path that has to decode its content streams.
+      await pdf.append(bytes, { fit: "page" });
+      return pdf.render();
+    };
+    await expect(wrapped(page(5))).rejects.toMatchObject({
+      code: "INVALID_PDF_FILE",
+      message: expect.stringContaining("decompress"),
+    });
+    // The control: twice is within what a file may ask for.
+    expect((await wrapped(page(2))).length).toBeGreaterThan(100 * 1024 * 1024);
+  }, 60_000);
 });
 
 // ── Cross-reference tables ────────────────────────────────────────────

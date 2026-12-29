@@ -8,6 +8,7 @@ import {
   hexToBytes,
   type PDFValue,
   Ref,
+  setEntry,
 } from "./objects";
 
 /**
@@ -81,7 +82,7 @@ async function encryptStrings(
   ) {
     const out: { [key: string]: PDFValue } = {};
     for (const [k, v] of Object.entries(value)) {
-      if (v !== undefined) out[k] = await encryptStrings(v, encrypt);
+      if (v !== undefined) setEntry(out, k, await encryptStrings(v, encrypt));
     }
     return out;
   }

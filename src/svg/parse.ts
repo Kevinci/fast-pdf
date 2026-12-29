@@ -9,13 +9,23 @@ export interface SvgNode {
   text: string;
 }
 
-const ENTITIES: Record<string, string> = {
-  amp: "&",
-  lt: "<",
-  gt: ">",
-  quot: '"',
-  apos: "'",
-};
+// A Map, not an object literal: the name looked up comes from the file, and an
+// object would answer `&constructor;` with whatever Object.prototype holds.
+const ENTITIES = new Map([
+  ["amp", "&"],
+  ["lt", "<"],
+  ["gt", ">"],
+  ["quot", '"'],
+  ["apos", "'"],
+]);
+
+/**
+ * How deep elements may nest. Rendering walks the tree recursively, so a file
+ * that is nothing but ten thousand opening tags would otherwise end in a stack
+ * overflow instead of an error a caller can handle. Real drawings stay far
+ * below this.
+ */
+const MAX_DEPTH = 256;
 
 function decodeEntities(s: string): string {
   if (!s.includes("&")) return s;
@@ -25,9 +35,11 @@ function decodeEntities(s: string): string {
         body[1] === "x" || body[1] === "X"
           ? parseInt(body.slice(2), 16)
           : parseInt(body.slice(1), 10);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : m;
+      // Outside the Unicode range String.fromCodePoint throws; such a
+      // reference is not a character, so it stays as written.
+      return code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
     }
-    return ENTITIES[body] ?? m;
+    return ENTITIES.get(body) ?? m;
   });
 }
 
@@ -86,7 +98,15 @@ export function parseXml(source: string): SvgNode {
       if (selfClose) inner = inner.slice(0, -1);
       const node = parseTag(inner);
       stack[stack.length - 1]!.children.push(node);
-      if (!selfClose) stack.push(node);
+      if (!selfClose) {
+        if (stack.length > MAX_DEPTH) {
+          throw new FastPDFError(
+            `Invalid SVG: elements nested deeper than ${MAX_DEPTH} levels`,
+            "INVALID_ARGUMENT",
+          );
+        }
+        stack.push(node);
+      }
       i = end + 1;
     } else {
       const next = source.indexOf("<", i);
@@ -101,19 +121,56 @@ export function parseXml(source: string): SvgNode {
   return svg;
 }
 
-const ATTR_RE = /([^\s=]+)\s*=\s*("([^"]*)"|'([^']*)')/g;
+const SPACE = /\s/;
+const isSpace = (c: string | undefined): boolean => c !== undefined && SPACE.test(c);
+
+/**
+ * Read `name="value"` and `name='value'` pairs out of a tag.
+ *
+ * A scan by hand rather than a regular expression, so that every character is
+ * looked at a bounded number of times. The expression this replaces,
+ * `([^\s=]+)\s*=\s*(...)`, retried from every position of a long token that
+ * no `=` follows — quadratic in the token's length (CWE-1333): 80 kB of one
+ * attribute name kept the parser busy for ten seconds.
+ *
+ * Tokens without a quoted value (bare flags, unquoted values) are skipped, as
+ * they always were.
+ */
+function parseAttrs(rest: string, attrs: Record<string, string>): void {
+  const len = rest.length;
+  let i = 0;
+  while (i < len) {
+    while (i < len && (isSpace(rest[i]) || rest[i] === "=")) i++;
+    const nameStart = i;
+    while (i < len && !isSpace(rest[i]) && rest[i] !== "=") i++;
+    if (i === nameStart) break;
+    let j = i;
+    while (j < len && isSpace(rest[j])) j++;
+    if (rest[j] !== "=") continue;
+    j++;
+    while (j < len && isSpace(rest[j])) j++;
+    const quote = rest[j];
+    // Not a quoted value: go on reading from here, it may start a new name.
+    if (quote !== '"' && quote !== "'") {
+      i = j;
+      continue;
+    }
+    // A quote that never closes can fail this search at most once per quote
+    // character, since failing means no such character is left in the tag.
+    const close = rest.indexOf(quote, j + 1);
+    if (close === -1) {
+      i = j + 1;
+      continue;
+    }
+    attrs[localName(rest.slice(nameStart, i))] = decodeEntities(rest.slice(j + 1, close));
+    i = close + 1;
+  }
+}
 
 function parseTag(inner: string): SvgNode {
   const spaceAt = inner.search(/\s/);
   const tag = localName(spaceAt === -1 ? inner : inner.slice(0, spaceAt));
   const attrs: Record<string, string> = {};
-  if (spaceAt !== -1) {
-    const rest = inner.slice(spaceAt);
-    let m: RegExpExecArray | null;
-    ATTR_RE.lastIndex = 0;
-    while ((m = ATTR_RE.exec(rest)) !== null) {
-      attrs[localName(m[1]!)] = decodeEntities(m[3] ?? m[4] ?? "");
-    }
-  }
+  if (spaceAt !== -1) parseAttrs(inner.slice(spaceAt), attrs);
   return { tag, attrs, children: [], text: "" };
 }

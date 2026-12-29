@@ -4109,6 +4109,10 @@ function toAsciiUri(uri: string): string {
 /** Resolve a size in points or a percentage of `available`. */
 function resolveSize(value: SizeInput, available: number): number {
   if (typeof value === "number") return value;
+  // False positive: the rule flags any quantifier inside another. This one is
+  // anchored and every character has one way to match — linear, measured at
+  // 200,000 characters (< 1 ms).
+  // eslint-disable-next-line security/detect-unsafe-regex -- see above
   const m = /^(\d+(?:\.\d+)?)\s*%$/.exec(value.trim());
   if (!m) {
     throw new FastPDFError(

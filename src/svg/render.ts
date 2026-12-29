@@ -58,6 +58,12 @@ function scaleOf(m: Mat): number {
   return Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])) || 1;
 }
 
+// False positive of both rules. detect-unsafe-regex flags any quantifier inside
+// another; no-super-linear-move looks at `\d*\.\d+` alone and misses that the
+// second alternative matches the same digits from the same position. A run of
+// digits is read at most twice and then consumed whole, so a scan with /g is
+// linear — measured at 200,000 characters (4 ms).
+// eslint-disable-next-line security/detect-unsafe-regex, regexp/no-super-linear-move -- see above
 const NUM = /[+-]?(?:\d*\.\d+|\d+\.?)(?:[eE][+-]?\d+)?/g;
 
 function numbers(s: string): number[] {

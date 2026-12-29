@@ -6,6 +6,89 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+Found by a review of the code that reads files it did not write, done while
+setting up permanent security checks. If you pass uploaded PDFs to `append()`
+or `pdfInfo()`, or uploaded SVGs to `svg()`, upgrade.
+
+### Security
+
+- **`pdfInfo()` and `append()` could be kept busy for a minute by a 200 kB
+  file** (CWE-1333). When a file has no usable cross-reference table, the
+  reader scans it for `N G obj`. That scan was a regular expression which
+  started over at every digit of a run of digits no header follows: 100 kB of
+  digits took 14 s, 200 kB took 57 s. It is now a single pass that looks for
+  the keyword and reads backwards (5 ms for the same file). Affected: 0.7.0 to
+  1.2.2.
+- **A 100 kB PDF could exhaust the heap** (CWE-400). A file may declare
+  thousands of objects that all begin inside the same long string; each was
+  parsed to the end of the file and kept. 100 kB built that way used up a 4 GB
+  heap and took the process down, which no `try`/`catch` prevents. The reader
+  now counts the bytes it parses and refuses a file once that passes 16 times
+  the file's size plus 1 MB (`INVALID_PDF_FILE`). Objects in a real file do
+  not overlap, so reading one costs a small multiple of its size.
+- **The 64 MB decompression cap held per stream, not per file** (CWE-400,
+  CWE-409). A page listing the same compressed stream a few hundred times as
+  its `/Contents` stayed under the cap each time and still asked for
+  gigabytes. All streams of one file together may now decode to 256 MB plus 16
+  bytes per byte of file.
+- **Rebuilding a damaged file tried every `trailer` keyword in it**, and each
+  try could read to the end of the file (CWE-400): 400 kB of them took 43 s.
+  Only the newest 64 are tried.
+- **`append()` let a script through behind a harmless link** (CWE-184). The
+  action of an imported link was checked — a plain `/URI` or an in-document
+  `/GoTo` — and then copied whole, including a `/Next` entry, which chains a
+  second action of any type behind the first. A link to `https://…` could so
+  carry `/JavaScript` or `/Launch` into the output, which `SECURITY.md` says
+  cannot happen. Actions and destinations that pass the check are now written
+  anew from the parts that were checked.
+- **Annotation keys are now a whitelist, as subtypes already were.** Until
+  now every key was copied except six. That let `/PA` through (an action, like
+  `/A`), and `/IRT`, which pulled in whichever object it pointed at —
+  unfiltered, so a `/FileAttachment` could ride along as a reply target.
+- **A dictionary key `/__proto__` in an imported PDF replaced the prototype of
+  the parsed dictionary** instead of becoming an entry (CWE-1321). The action
+  check then read `/S /URI` from the prototype while the copy carried the
+  entries that were really there. Such a key is now an entry like any other.
+  `Object.prototype` itself was never affected.
+- **`svg()` could be kept busy for seconds by one tag** (CWE-1333). The
+  expression that read attributes started over at every character of a long
+  attribute name no `=` follows: 40 kB took 2.6 s, 80 kB took 10.5 s. The
+  attributes are now read in one pass; old and new reader were compared on
+  300,000 generated tags without a difference. Affected: 0.5.0 to 1.2.2.
+- **A deeply nested SVG overflowed the stack** (CWE-674) with a `RangeError`
+  instead of a `FastPDFError`. Nesting is now limited to 256 levels
+  (`INVALID_ARGUMENT`).
+
+### Changed
+
+- **Imported annotations lose keys that are not about appearance or
+  content.** `/IRT` and `/RT` (reply threads), `/PA`, `/OC`, `/AF`,
+  `/StructParent` and any key the PDF specification does not define for the
+  markup subtypes are no longer copied. A reply still comes over, as a note of
+  its own. A destination now comes over as a plain array (page, fit mode,
+  numbers), whatever form it had in the source.
+
+### Fixed
+
+- `svg()`: an entity named like a property of `Object.prototype`
+  (`&constructor;`) put that property's source text into the drawing, and a
+  character reference outside Unicode (`&#x110000;`) threw a `RangeError`. Both
+  are now left as written.
+
+### Internal
+
+- `npm run security` — `security:deps` (npm audit for production
+  dependencies, plus osv-scanner over the lockfile when it is installed) and
+  `security:code` (semgrep: CWE Top 25, JavaScript, TypeScript). Both run in
+  CI as their own job.
+- ESLint: `eslint-plugin-security` and `eslint-plugin-regexp`, with the rules
+  against slow regular expressions as errors — including
+  `regexp/no-super-linear-move`, the rule that reports the kind of expression
+  fixed above.
+- Dev dependencies updated within their ranges for six advisories in
+  cross-spawn, minimatch, semver and vite. None of them ships with the
+  package, which has no runtime dependencies.
+
 ## [1.2.2] — 2026-12-28
 
 A follow-up to 1.2.1, which left one slow line in the Markdown parser.

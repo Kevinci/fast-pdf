@@ -355,6 +355,9 @@ describe("AcroForm dictionary", () => {
     doc.signature({ name: "e" });
     const pdf = await render(doc);
     const acro = acroForm(pdf);
+    // False positive: the rule flags any quantifier inside another; this one
+    // runs once, in a test, over output the test itself produced.
+    // eslint-disable-next-line security/detect-unsafe-regex -- see above
     expect(acro).toMatch(/\/Fields \[(\d+ 0 R ?){5}\]/);
     expect(acro).toMatch(/\/DR << \/Font << \/Helv \d+ 0 R >> >>/);
     expect(acro).toContain("/DA (/Helv 0 Tf 0 g)");

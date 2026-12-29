@@ -90,7 +90,13 @@ const invalid = (message: string): FastPDFError =>
  * profile that contradicts the XML (BR-HYBRID-15). Schema and business-rule
  * validation is the job of an EN 16931 validator.
  */
+// The three patterns below are false positives of security/detect-unsafe-regex,
+// which flags any quantifier inside another. A match can only start at a "<",
+// and the optional prefix cannot contain one, so the stretches the prefix reads
+// never overlap — linear, measured at 200,000 characters (3 ms).
+// eslint-disable-next-line security/detect-unsafe-regex -- see above
 const CONTEXT_OPEN_RE = /<(?:[\w.-]+:)?GuidelineSpecifiedDocumentContextParameter[\s>]/;
+// eslint-disable-next-line security/detect-unsafe-regex -- see above
 const ID_OPEN_RE = /<(?:[\w.-]+:)?ID/g;
 
 /**
@@ -116,6 +122,7 @@ function guidelineId(xml: string): string | null {
 }
 
 function checkXml(xml: string, profile: FacturXProfile): void {
+  // eslint-disable-next-line security/detect-unsafe-regex -- see CONTEXT_OPEN_RE
   if (!/<(?:[\w.-]+:)?CrossIndustryInvoice[\s>]/.test(xml)) {
     throw invalid(
       "the XML has no <CrossIndustryInvoice> root element — Factur-X embeds a UN/CEFACT CII " +

@@ -300,7 +300,7 @@ function hex(value: string): ParsedCssColor | null {
   if (h.length === 3 || h.length === 4) {
     h = [...h].map((c) => c + c).join("");
   }
-  if (!/^[0-9a-f]{6}([0-9a-f]{2})?$/.test(h)) return null;
+  if (!/^(?:[0-9a-f]{6}|[0-9a-f]{8})$/.test(h)) return null;
   return {
     rgb: {
       r: Number.parseInt(h.slice(0, 2), 16) / 255,
