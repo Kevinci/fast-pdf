@@ -1,10 +1,11 @@
 # fast-pdf — Continuous Integration
 #
-# Six independent jobs, deliberately not chained with `needs:` so that one run
+# Seven independent jobs, deliberately not chained with `needs:` so that one run
 # shows every problem at once instead of hiding the later ones behind the first
 # failure:
 #
 #   quality        the toolchain (format, lint, types, tests, build, size budget)
+#   security       known vulnerabilities in dependencies, weakness classes in our code
 #   pdf-structure  the external gate: qpdf inspects the PDFs we actually produce
 #   pdfa           the second external gate: veraPDF validates the PDF/A-3 output
 #   zugferd        the third: Mustang validates the Factur-X invoice and its XML
@@ -111,6 +112,79 @@ jobs:
       # scripts/check-size.mjs. Needs the dist/ the previous step just built.
       - name: Check the bundle-size budget
         run: npm run size
+
+  security:
+    name: Security (npm audit, osv-scanner, semgrep)
+    runs-on: ubuntu-24.04
+
+    # Two different questions, which is why there are two kinds of tool.
+    # A dependency scan (npm audit, osv-scanner) knows published advisories —
+    # CVEs in packages someone else wrote. It cannot see a weakness in this
+    # repository's own code: the quadratic expressions in the Markdown, SVG and
+    # PDF readers (CWE-1333) were in no advisory database. Static analysis
+    # (semgrep here, eslint-plugin-security and eslint-plugin-regexp in the
+    # lint step of `quality`) looks for those classes instead.
+    #
+    # Its own job rather than a step of `quality`: that job runs once per Node
+    # version, and none of this depends on the Node version.
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Pinned releases, like every other external tool in this workflow.
+      # `security:deps` runs osv-scanner only when it is on the PATH, so that
+      # the script also works on a machine without it — here it has to be
+      # there, or the job would pass having skipped half of its purpose. The
+      # checksum is the one published with the release.
+      - name: Install osv-scanner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OSV_SCANNER_VERSION: "2.8.1"
+          OSV_SCANNER_SHA256: 57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          gh release download "v$OSV_SCANNER_VERSION" \
+            --repo google/osv-scanner \
+            --pattern osv-scanner_linux_amd64 \
+            --output "$RUNNER_TEMP/bin/osv-scanner"
+          echo "$OSV_SCANNER_SHA256  $RUNNER_TEMP/bin/osv-scanner" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/bin/osv-scanner"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      # pipx is pre-installed on the runner image and keeps semgrep in its own
+      # environment.
+      - name: Install semgrep
+        env:
+          SEMGREP_VERSION: "1.190.0"
+        run: |
+          pipx install "semgrep==$SEMGREP_VERSION"
+          semgrep --version
+
+      - name: Confirm both scanners are on the PATH
+        run: |
+          osv-scanner --version
+          command -v semgrep
+
+      # Production dependencies only, failing from severity "high" — then
+      # osv-scanner over the lockfile, which also covers the dev toolchain.
+      - name: Dependencies — known vulnerabilities
+        run: npm run security:deps
+
+      # --error makes any finding fail the job. A finding is either fixed or
+      # suppressed in place with a comment that says why it is a false
+      # positive; there is no baseline file to hide one in.
+      - name: Code — weakness classes
+        run: npm run security:code
 
   pdf-structure:
     name: PDF structure (qpdf --check)

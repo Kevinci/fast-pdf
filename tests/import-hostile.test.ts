@@ -239,6 +239,99 @@ describe("append() — action filtering", () => {
     // Page-level keys outside the whitelist are left behind too.
     expect(text).not.toContain("/StructParents");
   });
+
+  // An action that passes the check is written anew from its checked parts.
+  // Copying it whole would vouch for keys the check never read.
+  it("drops an action chained behind a safe one with /Next", async () => {
+    const text = await appended(
+      twoPagePdf(
+        "<< /Type /Annot /Subtype /Link /Rect [10 10 50 50] /A << /S /URI " +
+          "/URI (https://example.com/keep-me) /Next << /S /JavaScript /JS (DROP-next) >> >> >>",
+        {
+          11:
+            "<< /Type /Annot /Subtype /Link /Rect [10 60 50 90] /A << /S /GoTo /D [5 0 R /Fit] " +
+            "/Next [<< /S /Launch /F (DROP-nextlaunch.exe) >>] >> >>",
+          3:
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents 4 0 R " +
+            "/Resources << >> /Annots [10 0 R 11 0 R] >>",
+        },
+      ),
+    );
+    // Both links are harmless on their own and stay; only the chain goes.
+    expect(text).toContain("/A << /S /URI /URI (https://example.com/keep-me) >>");
+    expect(text).toMatch(/\/A << \/S \/GoTo \/D \[\d+ 0 R \/Fit\] >>/);
+    expect(text).not.toContain("DROP-");
+    expect(text).not.toContain("/Next");
+    expect(text).not.toContain("/JavaScript");
+    expect(text).not.toContain("/Launch");
+  });
+
+  it("drops a destination that carries more than a page and a fit mode", async () => {
+    const text = await appended(
+      twoPagePdf(
+        "<< /Type /Annot /Subtype /Link /Rect [10 10 50 50] " +
+          "/Dest [5 0 R /Fit << /S /JavaScript /JS (DROP-destdict) >>] >>",
+      ),
+    );
+    expect(text).not.toContain("/Subtype /Link");
+    expect(text).not.toContain("DROP-");
+  });
+
+  // CWE-1321. On a plain object `__proto__` is an accessor, so a dictionary key
+  // of that name used to replace the prototype of the parsed dictionary: the
+  // check read /S /URI from the prototype while the copy carried the entries
+  // that were really there.
+  it("does not let a /__proto__ key answer the action check", async () => {
+    const text = await appended(
+      pdfWithAnnots([
+        "<< /Type /Annot /Subtype /Link /Rect [10 10 50 50] /A << " +
+          "/__proto__ << /S /URI /URI (https://example.com/DROP-decoy) >> /JS (DROP-proto) >> >>",
+        "<< /Type /Annot /Subtype /Link /Rect [10 60 50 90] " +
+          "/__proto__ << /Subtype /Link /A << /S /URI /URI (https://example.com/x) >> >> " +
+          "/Subtype /Screen /A << /S /JavaScript /JS (DROP-protoannot) >> >>",
+      ]),
+    );
+    expect(text).not.toContain("DROP-");
+    expect(text).not.toContain("/Subtype /Link");
+    expect(text).not.toContain("/Subtype /Screen");
+  });
+
+  it("copies only the annotation keys that describe appearance and content", async () => {
+    const text = await appended(
+      pdfWithAnnots(
+        [
+          "<< /Type /Annot /Subtype /Square /Rect [10 10 50 50] /Contents (keep-me) " +
+            "/C [1 0 0] /Border [0 0 2] /BS << /W 2 /S /D >> /T (keep-author) /AP << /N 21 0 R >> " +
+            "/PA << /S /JavaScript /JS (DROP-pa) >> " +
+            "/IRT 20 0 R /Popup 20 0 R /Parent 20 0 R /OC 20 0 R /AF [20 0 R] " +
+            "/FutureKey << /S /Launch /F (DROP-unknownkey) >> >>",
+        ],
+        {
+          extra: {
+            20: "<< /Type /Annot /Subtype /FileAttachment /FS << /F (DROP-reply.exe) >> >>",
+            21: {
+              dict: "/Type /XObject /Subtype /Form /BBox [0 0 40 40]",
+              stream: "1 0 0 RG 0 0 40 40 re S",
+            },
+          },
+        },
+      ),
+    );
+    expect(text).toContain("keep-me");
+    expect(text).toContain("keep-author");
+    expect(text).toContain("/C [1 0 0]");
+    expect(text).toContain("/Border [0 0 2]");
+    expect(text).toContain("/BS << /W 2 /S /D >>");
+    expect(text).toMatch(/\/AP << \/N \d+ 0 R >>/);
+    expect(text).toContain("1 0 0 RG 0 0 40 40 re S");
+    expect(text).not.toContain("DROP-");
+    expect(text).not.toContain("/JavaScript");
+    expect(text).not.toContain("/Launch");
+    expect(text).not.toContain("/FileAttachment");
+    for (const key of ["/PA", "/IRT", "/Popup", "/OC", "/AF", "/FutureKey"]) {
+      expect(text).not.toContain(`${key} `);
+    }
+  });
 });
 
 // ── Destinations ──────────────────────────────────────────────────────

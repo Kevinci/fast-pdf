@@ -2,7 +2,7 @@
 
 **Fast, dependency-free, direct-to-PDF generation** — for Node.js, Bun, Deno, browsers and
 edge/serverless runtimes. Think _esbuild for PDFs_: no Chromium, no native binaries,
-no runtime dependencies, ~54 KB min+gzip.
+no runtime dependencies, ~56 KB min+gzip.
 
 **📄 Demo & Feature-Guide (deutsch): <https://kevinci.github.io/fast-pdf/>**
 
@@ -33,7 +33,7 @@ await pdf.save("document.pdf");
 | PDF/A-3, ZUGFeRD         | ✅ **`fast-pdf/pdfa`**, **`fast-pdf/zugferd`** — veraPDF in CI | rarely; attach-only add-ons need a PDF/A input | ❌                                   |
 | Form fields, signatures  | ✅ fillable AcroForm fields, signature fields, PAdES-B signing | —                                              | ❌ printed output has no form fields |
 | TOC, outlines, watermark | ✅ built-in                                                    | partly                                         | ❌                                   |
-| Bundle                   | **~54 KB** min+gzip (~315 KB ESM)                              | several 100 KB + the framework                 | n/a                                  |
+| Bundle                   | **~56 KB** min+gzip (~323 KB ESM)                              | several 100 KB + the framework                 | n/a                                  |
 
 Measured on this repo's benchmark (`npm run bench`, Apple Silicon, Node 22):
 a 3-page text document renders in **~1.3 ms**, a 170-page / 5000-row table document
@@ -44,9 +44,9 @@ Bundle figures are measured on this repo by `npm run size` (esbuild
 
 | Import              | ESM raw   | minified  | **min+gzip** |
 | ------------------- | --------- | --------- | ------------ |
-| `fast-pdf`          | 314,953 B | 150,527 B | **54,040 B** |
-| `fast-pdf/dom`      | 331,640 B | 159,256 B | **57,374 B** |
-| `fast-pdf/internal` | 47,171 B  | 24,048 B  | **8,934 B**  |
+| `fast-pdf`          | 322,855 B | 154,295 B | **55,806 B** |
+| `fast-pdf/dom`      | 339,542 B | 163,024 B | **59,148 B** |
+| `fast-pdf/internal` | 47,418 B  | 24,170 B  | **9,029 B**  |
 
 `fast-pdf/pdfa` and `fast-pdf/zugferd` share the core with `fast-pdf`, so what
 they cost is what they **add** to a bundle that already imports it: **+3.4 KB**

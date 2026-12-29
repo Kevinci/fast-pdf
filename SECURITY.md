@@ -97,6 +97,13 @@ What the library guarantees:
   document takes still grow with its size, so **apply a length limit to
   Markdown you did not write** before you pass it on, as you would to any
   upload.
+- **SVG is parsed in linear time and to a bounded depth.** `svg()` reads
+  every tag once (fixed after 1.2.2 — until then one tag with an 80 kB
+  attribute name kept the call busy for ten seconds) and refuses elements
+  nested deeper than 256 levels. It loads nothing: no external images, no
+  stylesheets, no `<use>` across files. As with Markdown, time and memory
+  still grow with the size of the input, so apply a length limit to SVG you
+  did not write.
 - **Image parsing is bounded.** PNG and JPEG headers are bounds-checked and
   reject truncated or dimension-less files with typed errors. The PNG alpha
   decode path (the only path that decompresses data) caps decompressed size
@@ -117,14 +124,30 @@ wholesale:
 - **Annotations are restricted to markup subtypes** — links, notes, highlights,
   shapes. Dropped outright: `/Widget` (form fields), and `/FileAttachment`,
   `/Sound`, `/Movie`, `/RichMedia` and `/3D`, which carry payloads.
+- **Annotation keys are whitelisted too.** What comes over describes how an
+  annotation looks and what it says. `/AA` and `/PA` (actions), `/IRT` and
+  `/Popup` (references to other objects) and keys the specification does not
+  define for these subtypes stay behind.
 - **Actions must be a plain web link or a jump inside the imported pages.**
-  `/Launch`, `/JavaScript`, `/SubmitForm` and friends are dropped, `/AA` is
-  never copied, and a surviving `/URI` goes through the same scheme check as
-  `link()`.
-- **Parsing is bounded.** Decompression is capped at 64 MB per stream and object
-  nesting at 128 levels, so neither a compression bomb nor a deeply nested
-  object can exhaust memory. Reference cycles — a page pointing at its parent
-  pointing back — terminate rather than recurse.
+  `/Launch`, `/JavaScript`, `/SubmitForm` and friends are dropped, and a
+  surviving `/URI` goes through the same scheme check as `link()`. An action
+  that passes is not copied but written anew from the parts that were checked
+  — its type and its address or destination — so nothing rides along beside
+  them, such as a `/Next` that chains a second action (fixed after 1.2.2).
+- **Parsing is bounded.** Decompression is capped at 64 MB per stream — and,
+  for all streams of one file together, at 256 MB plus 16 bytes per byte of
+  file — and object nesting at 128 levels, so neither a compression bomb nor a
+  deeply nested object can exhaust memory. The reader also counts the bytes it
+  parses and refuses a file that makes it parse more than 16 times its size
+  plus 1 MB: objects in a real file do not overlap, a crafted one can declare
+  thousands that share the same bytes. Reference cycles — a page pointing at
+  its parent pointing back — terminate rather than recurse.
+- **What is not filtered: objects nothing points at.** Resources and
+  appearance streams are copied with everything they reference. A source file
+  can make them reference an object that has no business there; it then exists
+  in the output without being reachable from any page, annotation or the
+  catalog. A viewer does not act on such an object, but a scanner that greps
+  the bytes will find it.
 - **Encrypted files are rejected** (`ENCRYPTED_PDF`) instead of being guessed at.
 - A damaged cross-reference table is recovered by scanning the file. This is a
   robustness feature for real-world uploads, not a security boundary: it only

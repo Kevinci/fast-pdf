@@ -91,10 +91,12 @@ function base64ToBytes(b64: string): Uint8Array {
 
 /** Extract the DER bytes carried by a PEM block with the given label. */
 function pemToDer(pem: string, label: string): Uint8Array {
-  const re = new RegExp(`-----BEGIN ${label}-----([\\s\\S]*?)-----END ${label}-----`);
-  const m = re.exec(pem);
-  if (!m) throw new FastPDFError(`No "${label}" PEM block found`, "INVALID_ARGUMENT");
-  return base64ToBytes(m[1]!);
+  const begin = `-----BEGIN ${label}-----`;
+  const end = `-----END ${label}-----`;
+  const from = pem.indexOf(begin);
+  const to = from === -1 ? -1 : pem.indexOf(end, from + begin.length);
+  if (to === -1) throw new FastPDFError(`No "${label}" PEM block found`, "INVALID_ARGUMENT");
+  return base64ToBytes(pem.slice(from + begin.length, to));
 }
 
 /**

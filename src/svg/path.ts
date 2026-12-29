@@ -12,6 +12,12 @@ export type PathSeg =
   | { op: "C"; x1: number; y1: number; x2: number; y2: number; x: number; y: number }
   | { op: "Z" };
 
+// False positive of both rules. detect-unsafe-regex flags any quantifier inside
+// another; no-super-linear-move looks at `\d*\.\d+` alone and misses that the
+// second alternative matches the same digits from the same position. A run of
+// digits is read at most twice and then consumed whole, so a scan with /g is
+// linear — measured at 200,000 characters (4 ms).
+// eslint-disable-next-line security/detect-unsafe-regex, regexp/no-super-linear-move -- see above
 const NUM_RE = /[+-]?(?:\d*\.\d+|\d+\.?)(?:[eE][+-]?\d+)?/g;
 
 /**

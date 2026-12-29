@@ -141,12 +141,17 @@ function cellText(node: Node): string {
 }
 
 function normalizeText(raw: string): string {
-  return raw
-    .split("\n")
-    .map((line) => line.replace(/\s+/g, " ").trim())
-    .join("\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .replace(/^\n+|\n+$/g, "");
+  return (
+    raw
+      .split("\n")
+      .map((line) => line.replace(/\s+/g, " ").trim())
+      .join("\n")
+      .replace(/\n{3,}/g, "\n\n")
+      // False positive: the line above leaves no run of more than two newlines,
+      // so the retry the rule warns about is bounded by two.
+      // eslint-disable-next-line regexp/no-super-linear-move -- see above
+      .replace(/^\n+|\n+$/g, "")
+  );
 }
 
 function px(value: string | undefined, scale: number): number {
@@ -204,6 +209,11 @@ function alignOf(value: string | undefined): TextAlign | undefined {
 function looksNumeric(text: string): boolean {
   const t = text.trim();
   if (t === "") return false;
+  // False positive: the rule flags any quantifier inside another. The pattern
+  // is anchored and each group starts with a separator followed by a fixed or
+  // digits-only run, so there is one way to read any prefix — linear, measured
+  // at 200,000 characters (3 ms).
+  // eslint-disable-next-line security/detect-unsafe-regex -- see above
   return /^[+-]?[€$£¥]?\s?\d{1,3}([.,\s']\d{3})*([.,]\d+)?\s?(%|€|\$|£|¥|[a-z]{1,3})?$/i.test(t);
 }
 
@@ -609,6 +619,9 @@ function slugify(text: string): string {
   const slug = text
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
+    // False positive: the line above turns every run into a single "-", so
+    // there is no run for this pattern to retry over.
+    // eslint-disable-next-line regexp/no-super-linear-move -- see above
     .replace(/^-+|-+$/g, "");
   return slug === "" ? "table" : slug;
 }

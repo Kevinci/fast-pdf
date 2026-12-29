@@ -31,8 +31,14 @@ const BUDGETS = {
   // 1.2.0 raised every budget on purpose: interactive form fields (+2.9 KB,
   // on PDFDocument, so in the core) and kerning/ligatures (+2.0 KB of
   // OpenType layout-table reading, part of the font code every entry shares).
-  index: 55_600, // fast-pdf           — 48,933 B at 1.0.0 · 49,078 B at 1.1.0 · 54,040 B at 1.2.0
-  dom: 59_000, // fast-pdf/dom         — 52,263 B at 1.0.0 · 57,374 B at 1.2.0
+  //
+  // The security fixes after 1.2.2 raised index and dom again (+0.9 KB): the
+  // hand-written scanners that replace two quadratic expressions, the parse
+  // and decode budgets of the PDF reader and the rebuilt link actions of
+  // append(). Figures are those of Node 22, as in CI; a newer zlib packs the
+  // same bytes about 0.5 % smaller.
+  index: 57_500, // fast-pdf           — 48,933 B at 1.0.0 · 49,078 B at 1.1.0 · 54,040 B at 1.2.0 · 55,806 B after 1.2.2
+  dom: 60_900, // fast-pdf/dom         — 52,263 B at 1.0.0 · 57,374 B at 1.2.0 · 59,148 B after 1.2.2
   internal: 9_200, // fast-pdf/internal — 6,949 B at 1.0.0 · 8,934 B at 1.2.0
   // Measured standalone, i.e. including the font code they share with the
   // core. Next to `fast-pdf` in one bundle they add far less: see README.

@@ -23,7 +23,7 @@
 import { FastPDFError } from "../errors";
 import { deflate } from "./compress";
 import { blockedUriScheme } from "../validate";
-import { Name, PDFString, HexString, Ref, type PDFValue } from "./objects";
+import { Name, PDFString, HexString, Ref, setEntry, type PDFValue } from "./objects";
 import { PDFStream, asDict, isName, type PDFDict, type PDFReader, type SourcePage } from "./reader";
 import type { PDFWriter } from "./writer";
 
@@ -151,7 +151,7 @@ export class ObjectCopier {
     const out: PDFDict = {};
     for (const [key, entry] of Object.entries(dict)) {
       if (entry === undefined || skip.includes(key)) continue;
-      out[key] = await this.copy(entry);
+      setEntry(out, key, await this.copy(entry));
     }
     return out;
   }
@@ -315,21 +315,44 @@ const ANNOT_SUBTYPES = new Set([
 ]);
 
 /**
- * Keys never copied from an annotation dictionary. /Rect, /QuadPoints and /P
- * are rewritten; /AA holds cursor-triggered actions (including JavaScript) that
- * the /A check below would otherwise never see; /Parent and /Popup point at
- * objects that do not come along.
+ * Annotation keys carried over, for the subtypes above.
+ *
+ * A whitelist for the same reason the subtypes are one. Copying "everything
+ * except the keys known to be dangerous" let anything through that the list
+ * did not name: /PA holds an action just as /A does, /IRT and /Popup pull in
+ * whichever object they point at, unfiltered, and the next key a PDF version
+ * adds would have come along untested. What is listed here describes how an
+ * annotation looks and what it says. /A and /Dest are not listed because they
+ * are never copied — they are rebuilt from their checked parts, see below.
+ * /P, /Rect and /QuadPoints are rewritten for the target page.
  */
-const ANNOT_SKIP = ["P", "Parent", "Rect", "QuadPoints", "Popup", "AA"] as const;
+const ANNOT_KEYS = new Set([
+  // Every annotation
+  ...["Type", "Subtype", "Contents", "NM", "M", "F", "AP", "AS", "Border", "C"],
+  ...["CA", "ca", "BM", "Lang"],
+  // Markup annotations
+  ...["T", "RC", "CreationDate", "Subj", "IT"],
+  // Subtype-specific appearance and geometry
+  ...["H", "BS", "BE", "RD", "LE", "IC", "DA", "DS", "Q", "CL", "Rotate"],
+  ...["L", "LL", "LLE", "LLO", "Cap", "CP", "CO", "Measure"],
+  ...["Vertices", "Path", "InkList", "Sy"],
+  ...["Open", "Name", "State", "StateModel"],
+]);
 
 /**
  * Copy the annotations of a source page.
  *
- * Beyond the subtype whitelist, two things are dropped: actions other than a
- * plain URI or an in-document jump — an uploaded PDF must not be able to
- * smuggle /Launch or /JavaScript into the output — and jumps whose target page
- * was not imported, including named destinations, which would resolve against a
- * name tree that does not come along.
+ * Beyond the subtype and key whitelists, two things are dropped: actions other
+ * than a plain URI or an in-document jump — an uploaded PDF must not be able
+ * to smuggle /Launch or /JavaScript into the output — and jumps whose target
+ * page was not imported, including named destinations, which would resolve
+ * against a name tree that does not come along.
+ *
+ * An action or destination that passes is written anew from the parts that
+ * were checked, never copied. Checking a dictionary and then copying it whole
+ * only vouches for the keys the check read: `/S /URI` with a harmless address
+ * says nothing about a `/Next` beside it, which chains a second action — of
+ * any type — behind the first.
  */
 export async function importAnnots(
   reader: PDFReader,
@@ -350,12 +373,26 @@ export async function importAnnots(
     // still shows a hover cursor over it — which reads as "the filter did not
     // work". A link without a destination has no purpose, so it goes too.
     if (isName(dict.Subtype, "Link") && dict.A === undefined && dict.Dest === undefined) continue;
-    if (dict.A !== undefined && !(await isSafeAction(reader, dict.A, context))) continue;
-    if (dict.Dest !== undefined && !(await isImportedDestination(reader, dict.Dest, context)))
-      continue;
+    let action: PDFDict | undefined;
+    if (dict.A !== undefined) {
+      const safe = await safeAction(reader, copier, dict.A, context);
+      if (safe === null) continue;
+      action = safe;
+    }
+    let dest: PDFValue[] | undefined;
+    if (dict.Dest !== undefined) {
+      const safe = await importedDestination(reader, copier, dict.Dest, context);
+      if (safe === null) continue;
+      dest = safe;
+    }
+    const copied: PDFDict = {};
+    for (const [key, value] of Object.entries(dict)) {
+      if (value !== undefined && ANNOT_KEYS.has(key)) copied[key] = await copier.copy(value);
+    }
+    if (action !== undefined) copied.A = action;
+    if (dest !== undefined) copied.Dest = dest;
     // Rewritten rather than cloned: the rectangle may need transforming and
     // the back-reference to the page has to point at ours.
-    const copied = await copier.copyDict(dict, ANNOT_SKIP);
     copied.P = context.pageRef;
     copied.Rect = await rect(reader, dict.Rect, context.transform);
     const quads = await quadPoints(reader, dict.QuadPoints, context.transform);
@@ -365,35 +402,57 @@ export async function importAnnots(
   return out;
 }
 
-async function isSafeAction(
+/**
+ * The action to write for a source action, or null when it must not come
+ * along. The result holds only what was checked: the type, and the address or
+ * the destination. Every other key of the source action stays behind.
+ */
+async function safeAction(
   reader: PDFReader,
+  copier: ObjectCopier,
   value: PDFValue,
   context: AnnotContext,
-): Promise<boolean> {
+): Promise<PDFDict | null> {
   const action = asDict(await reader.resolve(value));
-  if (action === undefined) return false;
+  if (action === undefined) return null;
   if (isName(action.S, "URI")) {
     const uri = await reader.resolve(action.URI);
-    const target = uri instanceof PDFString ? uri.value : null;
-    return target !== null && blockedUriScheme(target) === null;
+    if (!(uri instanceof PDFString) || blockedUriScheme(uri.value) !== null) return null;
+    return { S: new Name("URI"), URI: uri };
   }
-  if (isName(action.S, "GoTo")) return isImportedDestination(reader, action.D, context);
-  return false;
+  if (isName(action.S, "GoTo")) {
+    const dest = await importedDestination(reader, copier, action.D, context);
+    return dest === null ? null : { S: new Name("GoTo"), D: dest };
+  }
+  return null;
 }
 
-/** True when a destination points at a page that came along with the import. */
-async function isImportedDestination(
+/**
+ * The destination to write for a source destination, or null unless it points
+ * at a page that came along with the import. Rebuilt for the same reason an
+ * action is: a destination is a page followed by a fit mode and its numbers,
+ * so that is all that is carried over.
+ */
+async function importedDestination(
   reader: PDFReader,
+  copier: ObjectCopier,
   value: PDFValue | undefined,
   context: AnnotContext,
-): Promise<boolean> {
-  if (value === undefined) return false;
+): Promise<PDFValue[] | null> {
+  if (value === undefined) return null;
   // A named destination resolves through the catalog's name tree, which is
   // not imported — there is nothing to point at.
   const target = value instanceof Ref ? await reader.resolve(value) : value;
-  if (!Array.isArray(target) || target.length === 0) return false;
+  if (!Array.isArray(target) || target.length === 0) return null;
   const first = target[0];
-  return first instanceof Ref && context.imported.has(first.num);
+  if (!(first instanceof Ref) || !context.imported.has(first.num)) return null;
+  const out: PDFValue[] = [(await copier.copy(first)) ?? null];
+  for (const entry of target.slice(1)) {
+    const part = await reader.resolve(entry);
+    if (part !== null && typeof part !== "number" && !(part instanceof Name)) return null;
+    out.push(part);
+  }
+  return out;
 }
 
 /** Resolve a /Rect and map it into the target page's coordinates. */
