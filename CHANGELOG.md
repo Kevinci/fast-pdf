@@ -88,6 +88,8 @@ or `pdfInfo()`, or uploaded SVGs to `svg()`, upgrade.
 - Dev dependencies updated within their ranges for six advisories in
   cross-spawn, minimatch, semver and vite. None of them ships with the
   package, which has no runtime dependencies.
+- Size budgets raised for `fast-pdf` (57,500 B) and `fast-pdf/dom`
+  (60,900 B): the fixes above add 0.9 KB min+gzip, 55,806 B and 59,148 B now.
 
 ## [1.2.2] — 2026-12-28
 
